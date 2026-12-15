@@ -109,6 +109,7 @@ def main():
             "command": args.dsh_bin,
             "profile": "headless",
             "approvalPolicy": "never",
+            "permissionMode": "danger-full-access",
             "cwd": args.workspace_cwd,
             "instructionsFilePath": str(roles_dir / "engineer-dsh.md"),
             "timeoutSec": 900,
