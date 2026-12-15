@@ -1,12 +1,12 @@
 # Personal Multi-Agent Workbench (Headless Linux / Cluster)
 
-基于本 Fork 仓库定制的无 Docker、无 sudo、无图形界面多 Agent 团队工作台，将本地三个 CLI Agent 串联为分层研发与实验团队：
+基于本 Fork 仓库定制的无 Docker、无 sudo、无图形界面科研多 Agent 团队工作台，将本地三个 CLI Agent 串联为分层科研与实验闭环：
 
 ```
 Human (WebUI via SSH tunnel)
-  └─ Antigravity-Leader (CEO / Project Leader, agy_local)
-       └─ Codex-Manager (CTO / Execution Manager, codex_local)
-            └─ DSH-Engineer (Engineer / Coder, dsh_local)
+  └─ Antigravity-Leader (CEO / Research Lead, agy_local)         — 科研方向规划、审阅可靠进展、向用户汇报
+       └─ Codex-Manager (CTO / Core Dev & Manager, codex_local)  — 主导核心代码编程、设计并迭代实验方案
+            └─ DSH-Engineer (Experiment Manager, dsh_local)      — 管理实验执行与监控、采集反馈并汇报
 ```
 
 ## 目录结构

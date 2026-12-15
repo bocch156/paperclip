@@ -44,7 +44,7 @@ def main():
     if not company:
         _, company = api_request(args.api_url, "POST", "/companies", {
             "name": args.company_name,
-            "description": "Multi-agent engineering & research team (AGY Leader -> Codex Manager -> DSH Engineer)",
+            "description": "面向科研任务的多 Agent 协作团队（AGY 科研领导者 -> Codex 执行主管与核心研发 -> DSH 实验管理工程师）",
         })
     cid = company["id"]
     print(f"Company: {cid} ({company['name']})")
@@ -63,8 +63,8 @@ def main():
     leader = ensure_agent("Antigravity-Leader", {
         "name": "Antigravity-Leader",
         "role": "ceo",
-        "title": "Project Leader (AGY)",
-        "capabilities": "需求拆解、技术架构规划、任务派发与全局审阅",
+        "title": "Research Lead (AGY)",
+        "capabilities": "科研方向规划、任务拆解、可靠进展审阅与向上汇报；遇超出能力边界及时沟通决策",
         "adapterType": "agy_local",
         "adapterConfig": {
             "command": args.agy_bin,
@@ -81,9 +81,9 @@ def main():
     manager = ensure_agent("Codex-Manager", {
         "name": "Codex-Manager",
         "role": "cto",
-        "title": "Execution Manager (Codex)",
+        "title": "Execution Manager & Core Dev (Codex)",
         "reportsTo": leader["id"],
-        "capabilities": "执行统筹、子任务拆解、代码审阅、测试与集群实验调度",
+        "capabilities": "主导核心算法与主干代码编程、实验方案设计与迭代；统筹 DSH 跑实验，获可靠进展后向 AGY 汇报",
         "adapterType": "codex_local",
         "adapterConfig": {
             "engine": "cli",
@@ -101,9 +101,9 @@ def main():
     ensure_agent("DSH-Engineer", {
         "name": "DSH-Engineer",
         "role": "engineer",
-        "title": "Software Engineer (DSH)",
+        "title": "Experiment Manager (DSH)",
         "reportsTo": manager["id"],
-        "capabilities": "代码实现、重构、单元测试与项目文档维护",
+        "capabilities": "科研实验管理（pjob 提交监控、日志回执核对、指标整理与 EXPERIMENTS.md 记录），向 Codex 汇报反馈；遇超能力问题及时上报",
         "adapterType": "dsh_local",
         "adapterConfig": {
             "command": args.dsh_bin,
