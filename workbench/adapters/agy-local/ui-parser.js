@@ -14,6 +14,22 @@ export function parseStdoutLine(line, ts) {
     return [{ kind: "stdout", ts, text: trimmed }];
   }
 
+  if (obj.event === "init") {
+    return [{ kind: "system", ts, text: `AGY session ${obj.conversation_id || ""}`.trim() }];
+  }
+
+  if (obj.event === "step_update" && obj.step_update && typeof obj.step_update === "object") {
+    const su = obj.step_update;
+    if (typeof su.text_delta === "string" && su.text_delta) {
+      const kind = su.step_type === "thinking" ? "thinking" : "assistant";
+      return [{ kind, ts, text: su.text_delta, delta: true }];
+    }
+    if (su.step_type === "tool_call" || su.tool_name) {
+      return [{ kind: "tool_call", ts, name: String(su.tool_name || su.step_type || "tool"), input: su.tool_input ?? {} }];
+    }
+    return [];
+  }
+
   if (obj.event === "result" && obj.result && typeof obj.result === "object") {
     const r = obj.result;
     const u = r.usage || {};

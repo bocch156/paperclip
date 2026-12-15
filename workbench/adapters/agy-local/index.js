@@ -306,29 +306,48 @@ async function execute(ctx) {
     });
   }
 
+  const isTransientBootstrapError = (result, procRes) => {
+    if (procRes.timedOut || (procRes.exitCode ?? 0) === 0) return false;
+    const turns = Number(result.resultJson?.num_turns ?? 0);
+    if (turns > 0) return false;
+    const msg = `${result.errorMessage || ""}\n${procRes.stderr || ""}`;
+    return /Eligibility check failed|EOF|ECONNRESET|TLS|handshake|connection reset/i.test(msg);
+  };
+
   const providerStop = createProviderStoppedBoundary(ctx.onProviderStopped);
-  const markStopped = providerStop.beginInvocation();
   let proc;
+  let parsed;
+  const maxAttempts = 3;
   try {
-    proc = await runChildProcess(runId, command, args, {
-      cwd,
-      env: runtimeEnv,
-      timeoutSec,
-      graceSec,
-      onLog,
-      onSpawn,
-    });
-    markStopped();
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const markStopped = providerStop.beginInvocation();
+      proc = await runChildProcess(runId, command, args, {
+        cwd,
+        env: runtimeEnv,
+        timeoutSec,
+        graceSec,
+        onLog,
+        onSpawn,
+      });
+      markStopped();
+      parsed = parseAgyStreamJson(proc.stdout);
+      if (!isTransientBootstrapError(parsed, proc) || attempt === maxAttempts) {
+        break;
+      }
+      await onLog("stderr", `[agy_local] Transient network/proxy bootstrap error (attempt ${attempt}/${maxAttempts}), retrying in 3s...\n`);
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
   } finally {
     await providerStop.collectBeforeRestore();
   }
 
-  const parsed = parseAgyStreamJson(proc.stdout);
   const nextSessionId = parsed.conversationId || resumeSessionId;
   const sessionParams = nextSessionId ? { sessionId: nextSessionId, cwd } : null;
   const failed = proc.timedOut || (proc.exitCode ?? 0) !== 0 || parsed.status === "ERROR";
+  const bootstrapFailed = failed && Number(parsed.resultJson?.num_turns ?? 0) === 0 && !parsed.conversationId;
 
   return {
+    ...(bootstrapFailed ? { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } : {}),
     exitCode: proc.exitCode,
     signal: proc.signal,
     timedOut: proc.timedOut,
