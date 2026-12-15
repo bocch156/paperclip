@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createProviderStoppedBoundary } from "@paperclipai/adapter-utils/provider-stopped-boundary";
 import {
   asBoolean,
   asNumber,
@@ -305,14 +306,22 @@ async function execute(ctx) {
     });
   }
 
-  const proc = await runChildProcess(runId, command, args, {
-    cwd,
-    env: runtimeEnv,
-    timeoutSec,
-    graceSec,
-    onLog,
-    onSpawn,
-  });
+  const providerStop = createProviderStoppedBoundary(ctx.onProviderStopped);
+  const markStopped = providerStop.beginInvocation();
+  let proc;
+  try {
+    proc = await runChildProcess(runId, command, args, {
+      cwd,
+      env: runtimeEnv,
+      timeoutSec,
+      graceSec,
+      onLog,
+      onSpawn,
+    });
+    markStopped();
+  } finally {
+    await providerStop.collectBeforeRestore();
+  }
 
   const parsed = parseAgyStreamJson(proc.stdout);
   const nextSessionId = parsed.conversationId || resumeSessionId;
