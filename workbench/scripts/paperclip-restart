@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+UNIT=paperclip.service
+PORT=3100
+
+systemctl --user daemon-reload
+systemctl --user restart "$UNIT"
+
+for _ in $(seq 1 60); do
+  if curl -sS --max-time 2 "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then
+    echo "Service status: $(systemctl --user is-active "$UNIT")"
+    echo "Web UI: http://127.0.0.1:$PORT/"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "Paperclip failed to become ready within 60s. Check logs:" >&2
+tail -n 30 "$HOME/.paperclip/instances/default/logs/service.log" >&2 || true
+exit 1

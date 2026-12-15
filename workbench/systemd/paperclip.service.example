@@ -1,0 +1,25 @@
+[Unit]
+Description=Paperclip Multi-Agent Team Orchestrator on 127.0.0.1:3100
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/codes/agent-team
+Environment=HOME=%h
+Environment=NVM_DIR=%h/.nvm
+Environment=PATH=%h/.nvm/versions/node/v26.13.1/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_OPTIONS=--dns-result-order=ipv4first
+# Optional local proxy for external LLM APIs (keep loopback in NO_PROXY):
+# Environment=http_proxy=http://127.0.0.1:7890
+# Environment=https_proxy=http://127.0.0.1:7890
+Environment=no_proxy=localhost,127.0.0.1,::1
+Environment=NO_PROXY=localhost,127.0.0.1,::1
+ExecStart=%h/.nvm/versions/node/v26.13.1/bin/node %h/codes/agent-team/node_modules/.bin/paperclipai run
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+StandardOutput=append:%h/.paperclip/instances/default/logs/service.log
+StandardError=append:%h/.paperclip/instances/default/logs/service.log
+
+[Install]
+WantedBy=default.target

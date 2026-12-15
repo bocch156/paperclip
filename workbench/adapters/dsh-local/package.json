@@ -1,0 +1,13 @@
+{
+  "name": "paperclip-adapter-dsh-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "paperclip": {
+    "adapterUiParser": "1.0.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./ui-parser": "./ui-parser.js"
+  }
+}
