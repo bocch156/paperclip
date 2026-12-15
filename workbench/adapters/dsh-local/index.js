@@ -44,15 +44,26 @@ async function resolveDeepseekApiKey(env, credentialsFile) {
   return null;
 }
 
+async function canonicalPath(target) {
+  try {
+    return await fs.realpath(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
 function buildApiAccessNote(env) {
-  if (!env.PAPERCLIP_API_URL || !env.PAPERCLIP_API_KEY) return "";
+  if (!env.PAPERCLIP_API_URL || (!env.PAPERCLIP_API_KEY && !env.PAPERCLIP_CURL_CONFIG)) return "";
+  const authFlag = env.PAPERCLIP_CURL_CONFIG
+    ? `-K "$PAPERCLIP_CURL_CONFIG"`
+    : `-H "Authorization: Bearer $PAPERCLIP_API_KEY"`;
   return [
     "Paperclip coordination API note:",
-    "You are running inside Paperclip as a team engineer. Use curl via your shell tool to interact with Paperclip:",
-    `- Read current issue: curl -s -H "Authorization: Bearer $PAPERCLIP_API_KEY" "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID"`,
-    `- Comment on issue: curl -s -X POST -H "Authorization: Bearer $PAPERCLIP_API_KEY" -H "Content-Type: application/json" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" -d '{"body":"..."}' "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID/comments"`,
-    `- Update issue status: curl -s -X PATCH -H "Authorization: Bearer $PAPERCLIP_API_KEY" -H "Content-Type: application/json" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" -d '{"status":"in_review"}' "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID"`,
-    "Always leave a concise summary comment with changed files and verification results when done.",
+    "You are running inside Paperclip as a team engineer. Use curl via your shell tool to interact with Paperclip (do NOT expand $PAPERCLIP_API_KEY directly because dsh scrubs *_KEY env vars; always use -K \"$PAPERCLIP_CURL_CONFIG\"):",
+    `- Read current issue: curl -s ${authFlag} "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID"`,
+    `- Comment on issue: curl -s -X POST ${authFlag} -H "Content-Type: application/json" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" -d '{"body":"..."}' "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID/comments"`,
+    `- Update issue status: curl -s -X PATCH ${authFlag} -H "Content-Type: application/json" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" -d '{"status":"in_review"}' "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID"`,
+    "For waiting on pjob jobs, NEVER schedule short-interval Paperclip issue monitors; always attach `nohup ~/.local/bin/pjob-paperclip-monitor <job-id> --issue \"$PAPERCLIP_TASK_ID\" >/dev/null 2>&1 &` and end the turn.",
     "",
   ].join("\n");
 }
@@ -154,7 +165,7 @@ function getConfigSchema() {
         label: "DSH command",
         type: "text",
         default: DEFAULT_DSH_COMMAND,
-        hint: "Path or executable name for DeepSeek Harness (`dsh`).",
+        hint: "Path to the local DeepSeek Harness (dsh) executable.",
       },
       {
         key: "profile",
@@ -192,25 +203,6 @@ function getConfigSchema() {
   };
 }
 
-async function resolveCommandExecutable(command) {
-  if (path.isAbsolute(command)) {
-    await fs.access(command, fsConstants.X_OK);
-    return command;
-  }
-  const pathEnv = process.env.PATH || "";
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, command);
-    try {
-      await fs.access(candidate, fsConstants.X_OK);
-      return candidate;
-    } catch {
-      // continue searching PATH
-    }
-  }
-  throw new Error(`Command "${command}" not found in PATH`);
-}
-
 async function testEnvironment(ctx) {
   const config = parseObject(ctx?.config);
   const command = asString(config.command, DEFAULT_DSH_COMMAND);
@@ -218,17 +210,17 @@ async function testEnvironment(ctx) {
   const checks = [];
 
   try {
-    const resolved = await resolveCommandExecutable(command);
+    await fs.access(command, fsConstants.X_OK);
     checks.push({
       code: "dsh_binary_ok",
       level: "info",
-      message: `DeepSeek Harness executable found at ${resolved}`,
+      message: `DeepSeek Harness executable found at ${command}`,
     });
   } catch (err) {
     checks.push({
       code: "dsh_binary_missing",
       level: "error",
-      message: `DSH not executable (${command}): ${err instanceof Error ? err.message : String(err)}`,
+      message: `DSH not executable at ${command}: ${err instanceof Error ? err.message : String(err)}`,
     });
     return {
       adapterType: "dsh_local",
@@ -327,8 +319,24 @@ async function execute(ctx) {
     runtimeEnv.DEEPSEEK_API_KEY = apiKey;
   }
 
+  let curlConfigPath = null;
+  if (runtimeEnv.PAPERCLIP_API_KEY) {
+    // dsh's bash tool scrubs *_KEY env vars; write an ephemeral 0600 curl config file instead.
+    curlConfigPath = path.join(os.tmpdir(), `paperclip-curl-${runId}.cfg`);
+    await fs.writeFile(
+      curlConfigPath,
+      `header = "Authorization: Bearer ${runtimeEnv.PAPERCLIP_API_KEY}"\n`,
+      { mode: 0o600 },
+    );
+    runtimeEnv.PAPERCLIP_CURL_CONFIG = curlConfigPath;
+  }
+
   const prevSession = sessionCodec.deserialize(runtime?.sessionParams);
-  const canResume = Boolean(prevSession?.sessionId && (!prevSession.cwd || path.resolve(prevSession.cwd) === path.resolve(cwd)));
+  const [resolvedPrevCwd, resolvedCwd] = await Promise.all([
+    prevSession?.cwd ? canonicalPath(prevSession.cwd) : Promise.resolve(null),
+    canonicalPath(cwd),
+  ]);
+  const canResume = Boolean(prevSession?.sessionId && (!resolvedPrevCwd || resolvedPrevCwd === resolvedCwd));
   const resumeSessionId = canResume ? prevSession.sessionId : null;
 
   const promptTemplate = asString(
@@ -349,7 +357,8 @@ async function execute(ctx) {
 
   let instructionsPrefix = "";
   const instructionsFilePath = asString(cfg.instructionsFilePath, "").trim();
-  if (instructionsFilePath) {
+  // Only inject full role instructions & API guide on a fresh session to avoid wasting tokens on resumed sessions.
+  if (!resumeSessionId && instructionsFilePath) {
     try {
       const resolvedInstructions = path.isAbsolute(instructionsFilePath)
         ? instructionsFilePath
@@ -363,7 +372,13 @@ async function execute(ctx) {
     }
   }
 
-  const fullPrompt = [instructionsPrefix, buildApiAccessNote(runtimeEnv), renderedPrompt]
+  const apiNote = resumeSessionId
+    ? (runtimeEnv.PAPERCLIP_CURL_CONFIG
+        ? `Paperclip note: use \`curl -s -K "$PAPERCLIP_CURL_CONFIG"\` with \`$PAPERCLIP_API_URL\` and \`$PAPERCLIP_RUN_ID\` for API calls.\n`
+        : "")
+    : buildApiAccessNote(runtimeEnv);
+
+  const fullPrompt = [instructionsPrefix, apiNote, renderedPrompt]
     .filter(Boolean)
     .join("\n");
 
@@ -405,6 +420,9 @@ async function execute(ctx) {
     markStopped();
   } finally {
     await providerStop.collectBeforeRestore();
+    if (curlConfigPath) {
+      await fs.unlink(curlConfigPath).catch(() => {});
+    }
   }
 
   const parsed = parseDshJsonl(proc.stdout);

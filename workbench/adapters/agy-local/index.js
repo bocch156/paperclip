@@ -21,6 +21,14 @@ import {
 
 const DEFAULT_AGY_COMMAND = path.join(os.homedir(), ".local", "bin", "agy");
 
+async function canonicalPath(target) {
+  try {
+    return await fs.realpath(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
 function readNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
 }
@@ -247,7 +255,11 @@ async function execute(ctx) {
   }
 
   const prevSession = sessionCodec.deserialize(runtime?.sessionParams);
-  const canResume = Boolean(prevSession?.sessionId && (!prevSession.cwd || path.resolve(prevSession.cwd) === path.resolve(cwd)));
+  const [resolvedPrevCwd, resolvedCwd] = await Promise.all([
+    prevSession?.cwd ? canonicalPath(prevSession.cwd) : Promise.resolve(null),
+    canonicalPath(cwd),
+  ]);
+  const canResume = Boolean(prevSession?.sessionId && (!resolvedPrevCwd || resolvedPrevCwd === resolvedCwd));
   const resumeSessionId = canResume ? prevSession.sessionId : null;
 
   const promptTemplate = asString(
@@ -268,7 +280,8 @@ async function execute(ctx) {
 
   let instructionsPrefix = "";
   const instructionsFilePath = asString(cfg.instructionsFilePath, "").trim();
-  if (instructionsFilePath) {
+  // Only inject full role instructions & API note on a fresh session to avoid redundant token usage.
+  if (!resumeSessionId && instructionsFilePath) {
     try {
       const resolvedInstructions = path.isAbsolute(instructionsFilePath)
         ? instructionsFilePath
@@ -282,7 +295,7 @@ async function execute(ctx) {
     }
   }
 
-  const fullPrompt = [instructionsPrefix, buildApiAccessNote(runtimeEnv), renderedPrompt]
+  const fullPrompt = [instructionsPrefix, resumeSessionId ? "" : buildApiAccessNote(runtimeEnv), renderedPrompt]
     .filter(Boolean)
     .join("\n");
 
