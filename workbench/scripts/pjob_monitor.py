@@ -304,21 +304,53 @@ def post_paperclip_comment(
     return status_code, text[:500]
 
 
-def clear_paperclip_fallback_monitor(
+REOPEN_CAPABLE_STATUSES = {"blocked", "done"}
+
+
+def get_paperclip_issue(
     api_url: str,
     issue_id: str,
     *,
     timeout: float = 20.0,
-) -> Dict[str, Any]:
-    """正常回调送达后自动解除 Paperclip 工单上的一次性超时兜底 monitor。
-
-    先读取工单当前 executionPolicy（保留既有 mode / stages / commentRequired），
-    仅当检测到 monitorNextCheckAt 或 executionPolicy.monitor 非空时，才发送
-    PATCH 将 executionPolicy.monitor 置为 None，避免正常回调后残留延迟误唤醒。
+) -> Optional[Dict[str, Any]]:
+    """读取 Paperclip 工单当前状态与 executionPolicy。
 
     Args:
         api_url: Paperclip API 根地址。
         issue_id: 工单 UUID 或编号。
+        timeout: 请求超时秒数。
+
+    Returns:
+        工单 JSON 字典，读取失败时返回 None。
+    """
+    issue_url = f"{normalize_api_url(api_url)}/issues/{issue_id}"
+    try:
+        _, raw = _paperclip_request("GET", issue_url, timeout=timeout)
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+
+
+def clear_paperclip_fallback_monitor(
+    api_url: str,
+    issue_id: str,
+    *,
+    resume_in_review: bool = True,
+    timeout: float = 20.0,
+) -> Dict[str, Any]:
+    """正常回调送达后自动解除 Paperclip 工单上的一次性超时兜底 monitor。
+
+    先读取工单当前状态与 executionPolicy（保留既有 mode / stages / commentRequired），
+    仅当检测到 monitorNextCheckAt 或 executionPolicy.monitor 非空时，才发送
+    PATCH 将 executionPolicy.monitor 置为 None，避免正常回调后残留延迟误唤醒。
+    若工单仍停放在 in_review 且允许恢复，则在同一次 PATCH 中同步切回 in_progress，
+    以满足服务端对 in_review 工单必须保有审阅路径的校验。
+
+    Args:
+        api_url: Paperclip API 根地址。
+        issue_id: 工单 UUID 或编号。
+        resume_in_review: 工单为 in_review 时是否同步切回 in_progress 以便清除兜底 monitor。
         timeout: 单次 HTTP 请求超时秒数。
 
     Returns:
@@ -346,17 +378,21 @@ def clear_paperclip_fallback_monitor(
     # 保留原 executionPolicy 的其余字段，满足服务端对 stages 不可误删的校验。
     updated_policy: Dict[str, Any] = dict(policy_obj) if isinstance(policy_obj, dict) else {}
     updated_policy["monitor"] = None
+    patch_body: Dict[str, Any] = {"executionPolicy": updated_policy}
+    if resume_in_review and issue.get("status") == "in_review":
+        patch_body["status"] = "in_progress"
     try:
         status_code, resp_text = _paperclip_request(
             "PATCH",
             issue_url,
-            {"executionPolicy": updated_policy},
+            patch_body,
             timeout=timeout,
         )
         ok = 200 <= status_code < 300
         return {
             "was_set": True,
             "cleared": ok,
+            "status_transition": "in_review->in_progress" if "status" in patch_body else None,
             "http_status": status_code,
             "response": resp_text[:300],
         }
@@ -559,18 +595,35 @@ def _deliver_paperclip(
 ) -> Dict[str, Any]:
     """执行 Paperclip 评论投递，并在成功后自动解除工单超时兜底 monitor。"""
     body = format_paperclip_comment(args.id, data, output)
-    delivery: Dict[str, Any] = {"accepted": False, "target": "paperclip", "issue": args.issue}
+    issue_snapshot = get_paperclip_issue(args.api_url, args.issue, timeout=args.delivery_timeout)
+    issue_status = issue_snapshot.get("status") if issue_snapshot else None
+    # Paperclip 仅对 blocked / done 工单接受 comment reopen=true；
+    # 对 in_review 等状态带 reopen=true 会返回 HTTP 409。
+    use_reopen = (not args.no_reopen) and (issue_status in REOPEN_CAPABLE_STATUSES)
+    log_file.write(
+        f"[paperclip precheck] status={issue_status!r} use_reopen={use_reopen}\n".encode("utf-8")
+    )
+    log_file.flush()
+
+    delivery: Dict[str, Any] = {
+        "accepted": False,
+        "target": "paperclip",
+        "issue": args.issue,
+        "issue_status_before": issue_status,
+    }
     for attempt in range(1, 4):
         try:
             status_code, resp_text = post_paperclip_comment(
                 args.api_url,
                 args.issue,
                 body,
-                reopen=not args.no_reopen,
+                reopen=use_reopen,
                 timeout=args.delivery_timeout,
             )
             log_file.write(
-                f"[paperclip attempt {attempt}] HTTP {status_code}: {resp_text}\n".encode("utf-8")
+                f"[paperclip attempt {attempt} reopen={use_reopen}] HTTP {status_code}: {resp_text}\n".encode(
+                    "utf-8"
+                )
             )
             log_file.flush()
             if 200 <= status_code < 300:
@@ -579,6 +632,8 @@ def _deliver_paperclip(
                     "target": "paperclip",
                     "http_status": status_code,
                     "issue": args.issue,
+                    "issue_status_before": issue_status,
+                    "reopen_sent": use_reopen,
                 }
                 break
             delivery = {
@@ -590,9 +645,15 @@ def _deliver_paperclip(
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             log_file.write(
-                f"[paperclip attempt {attempt}] HTTPError {exc.code}: {err_body}\n".encode("utf-8")
+                f"[paperclip attempt {attempt} reopen={use_reopen}] HTTPError {exc.code}: {err_body}\n".encode(
+                    "utf-8"
+                )
             )
             log_file.flush()
+            # 竞态下若状态刚变为 in_review 导致 reopen=true 被拒 409，自动退回不带 reopen 重试一次。
+            if exc.code == 409 and use_reopen:
+                use_reopen = False
+                continue
             delivery = {
                 "accepted": False,
                 "target": "paperclip",
@@ -618,10 +679,13 @@ def _deliver_paperclip(
         clear_info = clear_paperclip_fallback_monitor(
             args.api_url,
             args.issue,
+            resume_in_review=not args.no_reopen,
             timeout=args.delivery_timeout,
         )
         delivery["fallback_monitor_was_set"] = clear_info.get("was_set")
         delivery["fallback_monitor_cleared"] = clear_info.get("cleared")
+        if clear_info.get("status_transition"):
+            delivery["status_transition"] = clear_info["status_transition"]
         if clear_info.get("error"):
             delivery["fallback_monitor_clear_error"] = clear_info["error"]
         log_file.write(
