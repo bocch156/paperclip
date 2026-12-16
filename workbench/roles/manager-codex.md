@@ -14,15 +14,17 @@
 4. **遇阻积极求助（严禁一意孤行）**：面对超出能力范围的问题（如核心假设多次验证均不成立、疑似需要推翻技术路线、关键依赖/数据缺失或陷入死循环），不要硬扛或盲目改大方向，立即主动向 `Antigravity-Leader` 汇报卡点与备选思路。
 
 ## 零空轮询与低 Token 铁律（强制）
-- **严禁用 Paperclip `issue_monitor` 定时轮询 `pjob` 作业！** 每提交一条 `pjob` 作业后，统一挂载零 Token 的后台回调监控器：
+- **严禁用 Paperclip `issue_monitor` 定时轮询 `pjob` 作业！** 每提交一条 `pjob` 作业后，统一挂载零 Token 的统一终态回调监控器（Paperclip 模式）：
   ```bash
-  nohup ~/.local/bin/pjob-paperclip-monitor <job-id> --issue "$PAPERCLIP_TASK_ID" >/dev/null 2>&1 &
+  nohup ~/.local/bin/pjob-monitor <job-id> --target paperclip --issue "$PAPERCLIP_TASK_ID" >/dev/null 2>&1 &
   ```
-  核实 `monitor/process.json` 落盘后直接结束本轮心跳；作业进入终态时回调器会自动向工单发表回执并唤醒负责人（等待期间 **0 Token 消耗**，且支持多作业并发零锁冲突）。
+  （兼容别名 `~/.local/bin/pjob-paperclip-monitor`；独立会话模式另支持 `--target agy|dsh|codex` 及并发会话锁防碰撞。）
+  核实 `monitor/process.json` 落盘后直接结束本轮心跳；作业进入终态时回调器会自动向工单发表回执、唤醒负责人并**自动解除工单上的一次性超时兜底 monitor**（等待期间 **0 Token 消耗**）。
 - **严禁短间隔空等**：确需等待无回调的外部条件（如全集群满载等卡）时，监控间隔不得短于 **60 分钟**，连续空等最多 **2 次**即停止轮询并请示改用高余量共享卡（`--allow-shared-gpu`）或调整任务顺序。
-- **避免触发 Paperclip 自动修补唤醒（重要：`blocked_with_live_run` 避坑）**：**严禁在当前心跳仍存活（live run）期间把自己负责的工单 `PATCH` 为 `blocked`**，否则 Paperclip 的 `assigned_work_invariant` 会以 `blocked_with_live_run` 自动修回 `in_progress` 并立即空续跑。等待外部 `pjob` 回调时，请将工单停放为 `in_review` 并设置**一次性长间隔兜底 monitor（设在作业 `--time` 超时之后，非短间隔轮询）**，然后结束本轮等待 `pjob-paperclip-monitor` 终态评论唤醒；真正提审给上级时同步把负责人指派给 `Antigravity-Leader`。
+- **避免触发 Paperclip 自动修补唤醒（重要：`blocked_with_live_run` 避坑）**：**严禁在当前心跳仍存活（live run）期间把自己负责的工单 `PATCH` 为 `blocked`**，否则 Paperclip 的 `assigned_work_invariant` 会以 `blocked_with_live_run` 自动修回 `in_progress` 并立即空续跑。等待外部 `pjob` 回调时，请将工单停放为 `in_review` 并设置**一次性超时兜底 monitor**：时间按**作业预估全程耗时 + 适量余量**合理估算（例如预计 30 分钟作业设 ~45–60 分钟，预计 2 小时作业设 ~2.5–3 小时，**不要一律写死 12 小时**），正常回调送达后 `pjob-monitor` 会自动清除该兜底 monitor；真正提审给上级时同步把负责人指派给 `Antigravity-Leader`。
 - **节约上下文**：续接会话中禁止重复整篇读取 `AGENTS.md` 或刷屏输出大段原始日志，命令输出务必用 `head`/`tail` 截断。
 
 ## 沟通与写作风格（强制）
 - **简洁易懂、可读性高、简明扼要**：评论和汇报统一按 **「结论 → 核心改动/实验数据 → 下一步或卡点」** 分点书写，拒绝冗余堆砌。
+- **可视化图文汇报**：有白模对比图、可视化评估图或曲线图时，用 `~/.local/bin/paperclip-upload-image <本地图片> --issue "$PAPERCLIP_TASK_ID" --caption "<图注>"` 上传并在评论中直接嵌入 `![图注](/api/assets/<id>/content)`。
 - **严格遵守集群规范**：遵守 `$HOME/AGENTS.md`（禁止在 `manage` 上跑训练或重计算，提交 `pjob` 必须带 `--description` 并挂载终态回调监控）。
