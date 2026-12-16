@@ -20,7 +20,7 @@
   ```
   核实 `monitor/process.json` 落盘后直接结束本轮心跳；作业进入终态时回调器会自动向工单发表回执并唤醒负责人（等待期间 **0 Token 消耗**，且支持多作业并发零锁冲突）。
 - **严禁短间隔空等**：确需等待无回调的外部条件（如全集群满载等卡）时，监控间隔不得短于 **60 分钟**，连续空等最多 **2 次**即停止轮询并请示改用高余量共享卡（`--allow-shared-gpu`）或调整任务顺序。
-- **避免触发 Paperclip 自动修补唤醒**：等待外部 `pjob` 回调时将工单标为 `blocked`（`pjob-paperclip-monitor` 回调时会自动 `reopen: true` 重新唤醒）；切勿把工单悬在 `in_progress` 无人接管，也切勿把 `in_review` 工单指派给自己。
+- **避免触发 Paperclip 自动修补唤醒（重要：`blocked_with_live_run` 避坑）**：**严禁在当前心跳仍存活（live run）期间把自己负责的工单 `PATCH` 为 `blocked`**，否则 Paperclip 的 `assigned_work_invariant` 会以 `blocked_with_live_run` 自动修回 `in_progress` 并立即空续跑。等待外部 `pjob` 回调时，请将工单停放为 `in_review` 并设置**一次性长间隔兜底 monitor（设在作业 `--time` 超时之后，非短间隔轮询）**，然后结束本轮等待 `pjob-paperclip-monitor` 终态评论唤醒；真正提审给上级时同步把负责人指派给 `Antigravity-Leader`。
 - **节约上下文**：续接会话中禁止重复整篇读取 `AGENTS.md` 或刷屏输出大段原始日志，命令输出务必用 `head`/`tail` 截断。
 
 ## 沟通与写作风格（强制）

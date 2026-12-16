@@ -23,7 +23,7 @@
   ```bash
   nohup ~/.local/bin/pjob-paperclip-monitor <job-id> --issue "$PAPERCLIP_TASK_ID" [--completion-marker <相对路径>] >/dev/null 2>&1 &
   ```
-  核实 `monitor/process.json` 落盘后，将工单状态设为 `blocked`（等待外部作业回调）并立即结束本轮心跳；作业结束时 `pjob-paperclip-monitor` 会自动发表回执并 `reopen` 唤醒你（等待期间 **0 Token 消耗**）。
+  核实 `monitor/process.json` 落盘后，**严禁在当前心跳仍存活时把工单置为 `blocked`**（会触发 Paperclip `blocked_with_live_run` 自动修回 `in_progress` 并空续跑）；正确做法是将工单停放为 `in_review` 并设一条**覆盖作业 `--time` 超时之后的一次性安全兜底 monitor**，随后立即结束本轮心跳，等待 `pjob-paperclip-monitor` 终态自动评论唤醒（等待期间 **0 Token 消耗**）。真正交付阶段成果请上级验收时，将工单状态设为 `in_review` 并把负责人指派给 `Codex-Manager`。
 - **严禁高频空查 GPU 队列**：若无可用卡，单次汇报后立即向上级请示是否改用 `--allow-shared-gpu`（优先选剩余显存 ≥18 GiB 的卡）或调整顺序；如确需定时复查，间隔**不得短于 60 分钟**且最多 2 次。
 - **API 鉴权规范**：调用 Paperclip API 一律使用 `curl -s -K "$PAPERCLIP_CURL_CONFIG"`（不要直接展开 `$PAPERCLIP_API_KEY`，避免被 shell 环境清洗）。
 - **节约上下文**：续接会话中不要重复整篇 `cat $HOME/AGENTS.md` 或反复全量扫描目录，只查本次变更所需信息。

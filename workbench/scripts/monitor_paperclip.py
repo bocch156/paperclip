@@ -154,6 +154,55 @@ def format_callback_comment(
     )
 
 
+def authorization_header() -> Optional[str]:
+    """读取本地 Paperclip API 的鉴权请求头。
+
+    优先解析 `PAPERCLIP_CURL_CONFIG` 指向的 curl 配置文件中的 header 行，
+    其次回退到 `PAPERCLIP_API_KEY`。凭据文件缺失时返回 None，保持只读监控
+    在无鉴权配置下仍能启动并把 404 写入 delivery.json。
+
+    Returns:
+        `Authorization: Bearer ...` 请求头，或 None。
+    """
+    config = os.environ.get("PAPERCLIP_CURL_CONFIG")
+    if config:
+        try:
+            for line in Path(config).read_text().splitlines():
+                text = line.strip()
+                if text.startswith("header") and "=" in text:
+                    value = text.split("=", 1)[1].strip().strip('"').strip("'")
+                    if ":" in value:
+                        name, token = value.split(":", 1)
+                        if name.strip().lower() == "authorization" and token.strip():
+                            return f"{name.strip()}: {token.strip()}"
+        except OSError:
+            pass
+    key = os.environ.get("PAPERCLIP_API_KEY", "").strip()
+    if key:
+        return f"Authorization: Bearer {key}"
+    return None
+
+
+def normalize_api_url(api_url: str) -> str:
+    """规范化 Paperclip API 根路径，确保以 /api 结尾。
+
+    Paperclip 运行时注入的 PAPERCLIP_API_URL 通常为 http://127.0.0.1:3100（不含 /api），
+    缺少 /api 会导致回调 POST /issues/<id>/comments 返回 HTTP 404。
+
+    Args:
+        api_url: 原始 API 地址或基地址。
+
+    Returns:
+        规范化后以 /api 结尾的 URL（不带尾部斜杠）。
+    """
+    cleaned = api_url.strip().rstrip("/")
+    if not cleaned:
+        return DEFAULT_API_URL
+    if not cleaned.endswith("/api"):
+        cleaned = f"{cleaned}/api"
+    return cleaned
+
+
 def post_paperclip_comment(
     api_url: str,
     issue_id: str,
@@ -165,7 +214,7 @@ def post_paperclip_comment(
     """向本地 Paperclip API 发表工单评论，强制绕过环境代理。
 
     Args:
-        api_url: Paperclip API 根地址（例如 http://127.0.0.1:3100/api）。
+        api_url: Paperclip API 根地址（支持 http://127.0.0.1:3100 或 .../api）。
         issue_id: 目标 Paperclip 工单 UUID 或编号（如 YUA-9）。
         body: 评论 Markdown 正文。
         reopen: 当工单处于 blocked 等状态时是否同时请求重新打开以唤醒负责人。
@@ -174,15 +223,19 @@ def post_paperclip_comment(
     Returns:
         (HTTP 状态码, 响应文本摘要)。
     """
-    url = f"{api_url.rstrip('/')}/issues/{issue_id}/comments"
+    url = f"{normalize_api_url(api_url)}/issues/{issue_id}/comments"
     payload: Dict[str, Any] = {"body": body}
     if reopen:
         payload["reopen"] = True
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    auth = authorization_header()
+    if auth:
+        headers["Authorization"] = auth
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     # 本地回环地址严禁走 http_proxy/https_proxy，避免受代理节点波动影响。
@@ -210,7 +263,7 @@ def deliver(
     """
     body = format_callback_comment(args.id, data, output)
     if args.dry_run:
-        print("dry-run target:", f"{args.api_url.rstrip('/')}/issues/{args.issue}/comments")
+        print("dry-run target:", f"{normalize_api_url(args.api_url)}/issues/{args.issue}/comments")
         print(body)
         return {"accepted": True, "dry_run": True}
 
