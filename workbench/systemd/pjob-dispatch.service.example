@@ -1,0 +1,8 @@
+[Unit]
+Description=Personal pjob zero-token queue reconciler and single-shot dispatcher
+
+[Service]
+Type=oneshot
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/flock -n /var/tmp/$USER-pjob/dispatch.lock $HOME/.local/bin/pjob run --once
+TimeoutStartSec=90

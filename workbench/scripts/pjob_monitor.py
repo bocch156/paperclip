@@ -49,7 +49,8 @@ DEFAULT_DB_PATH = "/var/tmp/$USER-pjob/queue.db"
 DEFAULT_LOCK_DIR = "/var/tmp/$USER-pjob/callback-locks"
 DEFAULT_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 22"
 TRANSIENT_AGY_RE = re.compile(
-    r"Eligibility check failed|unexpected EOF|\bEOF\b|ECONNRESET|TLS|handshake|connection reset",
+    r"Eligibility check failed|unexpected EOF|\bEOF\b|ECONNRESET|TLS|handshake|connection reset"
+    r"|expected pending tool step|CORTEX_STEP_STATUS_RUNNING|database is locked|SQLITE_BUSY",
     re.IGNORECASE,
 )
 
@@ -144,7 +145,7 @@ def callback_lock_path(
     target_key: str,
     lock_dir: Optional[Path] = None,
 ) -> Path:
-    """计算指定回调目标与会话键对应的串行锁文件路径。
+    """计算指定回调目标与会话键对应的串行锁文件路径（team 与 standalone 分域隔离）。
 
     Args:
         target: 回调目标类型（paperclip / codex / dsh / agy）。
@@ -155,8 +156,9 @@ def callback_lock_path(
         对应的锁文件绝对路径。
     """
     base = lock_dir or Path(os.environ.get("PJOB_CALLBACK_LOCK_DIR", DEFAULT_LOCK_DIR))
+    namespace = "team" if target == "paperclip" else "standalone"
     safe_key = re.sub(r"[^A-Za-z0-9._-]+", "_", target_key.strip()) or "default"
-    return base / f"{target}-{safe_key}.lock"
+    return base / namespace / f"{target}-{safe_key}.lock"
 
 
 @contextmanager
@@ -538,10 +540,56 @@ def resolve_agy_cwd(output: Path, explicit_cwd: Optional[str]) -> Path:
     return Path.home()
 
 
-def build_agy_env(proxy: Optional[str] = None) -> Dict[str, str]:
-    """构造无头 AGY 回调子进程环境变量。
+def _strip_paperclip_env(env: Dict[str, str]) -> Dict[str, str]:
+    """清理 PAPERCLIP_* 环境变量，确保独立 Agent 回调与 Paperclip 团队严格隔离。"""
+    for key in [k for k in env if k.startswith("PAPERCLIP_")]:
+        env.pop(key, None)
+    return env
 
-    清理可能失效的父级 ANTIGRAVITY_* 会话句柄变量，注入无头 Linux 所需的
+
+def _wait_agy_session_idle(
+    session_id: str,
+    log_file: Any,
+    *,
+    quiet_seconds: float = 10.0,
+    max_wait_seconds: float = 120.0,
+) -> float:
+    """检测目标 AGY 会话 SQLite WAL 是否正在被活跃写入，若是则退避等待其空闲。
+
+    Args:
+        session_id: 目标 Antigravity 会话 UUID。
+        log_file: 回调日志句柄。
+        quiet_seconds: 判定 WAL 已静默所需的秒数。
+        max_wait_seconds: 最长退避等待秒数。
+
+    Returns:
+        实际退避等待的秒数。
+    """
+    wal_path = Path.home() / ".gemini" / "antigravity-cli" / "conversations" / f"{session_id}.db-wal"
+    started = time.monotonic()
+    while True:
+        try:
+            stat = wal_path.stat()
+            age = time.time() - stat.st_mtime
+            is_active = stat.st_size > 0 and age < quiet_seconds
+        except OSError:
+            is_active = False
+        elapsed = time.monotonic() - started
+        if not is_active or elapsed >= max_wait_seconds:
+            return round(elapsed, 2)
+        log_file.write(
+            f"[agy] target session WAL active (age={age:.1f}s), backing off 10s before resume...\n".encode(
+                "utf-8"
+            )
+        )
+        log_file.flush()
+        time.sleep(min(10.0, max(1.0, max_wait_seconds - elapsed)))
+
+
+def build_agy_env(proxy: Optional[str] = None) -> Dict[str, str]:
+    """构造无头 AGY 回调子进程环境变量（与 Paperclip 团队环境变量完全隔离）。
+
+    清理可能失效的父级 ANTIGRAVITY_* 与 PAPERCLIP_* 变量，注入无头 Linux 所需的
     SSH_CONNECTION 兜底值以便使用文件 OAuth 凭据，并按需补齐本地代理变量。
 
     Args:
@@ -550,7 +598,7 @@ def build_agy_env(proxy: Optional[str] = None) -> Dict[str, str]:
     Returns:
         适用于 subprocess.run 的环境变量字典。
     """
-    env = dict(os.environ)
+    env = _strip_paperclip_env(dict(os.environ))
     for stale_key in (
         "ANTIGRAVITY_LS_ADDRESS",
         "ANTIGRAVITY_CSRF_TOKEN",
@@ -701,11 +749,12 @@ def _deliver_codex(
     data: Dict[str, Any],
     log_file: Any,
 ) -> Dict[str, Any]:
-    """执行 Codex 线程队列回调投递。"""
+    """执行 Codex 线程队列回调投递（剥离 PAPERCLIP_* 变量，与团队隔离）。"""
     message = format_agent_message("codex", args.id, data, output)
     command: List[str] = [args.codex, "queue", "--thread", args.session, "--message", message]
     if args.resume:
         command.append("--resume")
+    env = _strip_paperclip_env(dict(os.environ))
     log_file.write(f"$ {command[0]} queue --thread {args.session} ...\n".encode("utf-8"))
     log_file.flush()
     try:
@@ -716,6 +765,7 @@ def _deliver_codex(
             stderr=subprocess.STDOUT,
             timeout=args.delivery_timeout,
             cwd=Path.home(),
+            env=env,
         )
         return {
             "accepted": result.returncode == 0,
@@ -740,10 +790,10 @@ def _deliver_dsh(
     data: Dict[str, Any],
     log_file: Any,
 ) -> Dict[str, Any]:
-    """执行 DSH 无头会话回调投递（受目标会话锁保护）。"""
+    """执行 DSH 无头会话回调投递（受目标会话锁保护，剥离 PAPERCLIP_* 变量）。"""
     message = format_agent_message("dsh", args.id, data, output)
     command = [args.dsh, "--profile", args.profile, "--session-id", args.session, message]
-    env = dict(os.environ)
+    env = _strip_paperclip_env(dict(os.environ))
     key = resolve_dsh_api_key(args)
     if key:
         env["DEEPSEEK_API_KEY"] = key
@@ -799,7 +849,13 @@ def _deliver_agy(
     command.extend(["--print", message])
     env = build_agy_env(proxy=args.proxy)
     cwd = resolve_agy_cwd(output, args.cwd)
-    delivery: Dict[str, Any] = {"accepted": False, "target": "agy", "session": args.session}
+    wal_waited = _wait_agy_session_idle(args.session, log_file)
+    delivery: Dict[str, Any] = {
+        "accepted": False,
+        "target": "agy",
+        "session": args.session,
+        "session_idle_wait_seconds": wal_waited,
+    }
     for attempt in range(1, 4):
         log_file.write(
             f"[agy attempt {attempt}] cwd={cwd} cmd={args.agy} --resume {args.session} ...\n".encode("utf-8")
@@ -828,6 +884,7 @@ def _deliver_agy(
                     "session": args.session,
                     "returncode": 0,
                     "attempts": attempt,
+                    "session_idle_wait_seconds": wal_waited,
                 }
             delivery = {
                 "accepted": False,
@@ -835,11 +892,12 @@ def _deliver_agy(
                 "session": args.session,
                 "returncode": result.returncode,
                 "attempts": attempt,
+                "session_idle_wait_seconds": wal_waited,
             }
             if attempt < 3 and _is_transient_agy_bootstrap_error(result.returncode, text_out):
-                log_file.write(b"[agy] transient bootstrap error detected; retrying in 4s...\n")
+                log_file.write(b"[agy] transient bootstrap/busy error detected; retrying in 8s...\n")
                 log_file.flush()
-                time.sleep(4)
+                time.sleep(8)
                 continue
             break
         except subprocess.TimeoutExpired:
