@@ -1,0 +1,13 @@
+[Unit]
+Description=Personal pjob continuous zero-token queue controller (up to 3 concurrent jobs)
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/flock -n /var/tmp/$USER-pjob/controller-daemon.lock $HOME/.local/bin/pjob run
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
