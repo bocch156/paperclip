@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createProviderStoppedBoundary } from "@paperclipai/adapter-utils/provider-stopped-boundary";
 import {
@@ -19,7 +18,7 @@ import {
   runChildProcess,
 } from "@paperclipai/adapter-utils/server-utils";
 
-const DEFAULT_AGY_COMMAND = path.join(os.homedir(), ".local", "bin", "agy");
+const DEFAULT_AGY_COMMAND = "$HOME/.local/bin/agy";
 
 async function canonicalPath(target) {
   try {
@@ -114,14 +113,28 @@ const sessionCodec = {
     const sessionId = readNonEmptyString(raw.sessionId) ?? readNonEmptyString(raw.conversationId);
     if (!sessionId) return null;
     const cwd = readNonEmptyString(raw.cwd);
-    return { sessionId, ...(cwd ? { cwd } : {}) };
+    const resumeCount = Number.isFinite(Number(raw.resumeCount)) ? Number(raw.resumeCount) : 0;
+    const lastContextTokens = Number.isFinite(Number(raw.lastContextTokens)) ? Number(raw.lastContextTokens) : 0;
+    return {
+      sessionId,
+      ...(cwd ? { cwd } : {}),
+      ...(resumeCount > 0 ? { resumeCount } : {}),
+      ...(lastContextTokens > 0 ? { lastContextTokens } : {}),
+    };
   },
   serialize(params) {
     if (!params) return null;
     const sessionId = readNonEmptyString(params.sessionId) ?? readNonEmptyString(params.conversationId);
     if (!sessionId) return null;
     const cwd = readNonEmptyString(params.cwd);
-    return { sessionId, ...(cwd ? { cwd } : {}) };
+    const resumeCount = Number.isFinite(Number(params.resumeCount)) ? Number(params.resumeCount) : 0;
+    const lastContextTokens = Number.isFinite(Number(params.lastContextTokens)) ? Number(params.lastContextTokens) : 0;
+    return {
+      sessionId,
+      ...(cwd ? { cwd } : {}),
+      ...(resumeCount > 0 ? { resumeCount } : {}),
+      ...(lastContextTokens > 0 ? { lastContextTokens } : {}),
+    };
   },
   getDisplayId(params) {
     if (!params) return null;
@@ -158,6 +171,20 @@ function getConfigSchema() {
           { value: "xhigh", label: "XHigh" },
         ],
         hint: "Optional --effort level passed to agy.",
+      },
+      {
+        key: "maxContextTokens",
+        label: "Session rotate context threshold (tokens)",
+        type: "number",
+        default: 120000,
+        hint: "Rotate to a fresh agy session when estimated per-turn context exceeds this threshold (0 disables).",
+      },
+      {
+        key: "maxSessionResumes",
+        label: "Max session resumes before rotation",
+        type: "number",
+        default: 8,
+        hint: "Rotate to a fresh agy session after this many resumed heartbeats (0 disables).",
       },
       {
         key: "dangerouslySkipPermissions",
@@ -254,12 +281,29 @@ async function execute(ctx) {
     runtimeEnv.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 22";
   }
 
+  const maxContextTokens = asNumber(cfg.maxContextTokens, 120000);
+  const maxSessionResumes = asNumber(cfg.maxSessionResumes, 8);
   const prevSession = sessionCodec.deserialize(runtime?.sessionParams);
   const [resolvedPrevCwd, resolvedCwd] = await Promise.all([
     prevSession?.cwd ? canonicalPath(prevSession.cwd) : Promise.resolve(null),
     canonicalPath(cwd),
   ]);
-  const canResume = Boolean(prevSession?.sessionId && (!resolvedPrevCwd || resolvedPrevCwd === resolvedCwd));
+  const cwdMatches = Boolean(prevSession?.sessionId && (!resolvedPrevCwd || resolvedPrevCwd === resolvedCwd));
+  const hitContextCap = Boolean(
+    cwdMatches && maxContextTokens > 0 && Number(prevSession?.lastContextTokens || 0) >= maxContextTokens,
+  );
+  const hitResumeCap = Boolean(
+    cwdMatches && maxSessionResumes > 0 && Number(prevSession?.resumeCount || 0) >= maxSessionResumes,
+  );
+  if (hitContextCap || hitResumeCap) {
+    await onLog(
+      "stderr",
+      `[agy_local] Rotating session ${prevSession.sessionId} to bound context growth ` +
+        `(lastContextTokens=${prevSession.lastContextTokens || 0}/${maxContextTokens}, ` +
+        `resumeCount=${prevSession.resumeCount || 0}/${maxSessionResumes}).\n`,
+    );
+  }
+  const canResume = cwdMatches && !hitContextCap && !hitResumeCap;
   const resumeSessionId = canResume ? prevSession.sessionId : null;
 
   const promptTemplate = asString(
@@ -355,7 +399,20 @@ async function execute(ctx) {
   }
 
   const nextSessionId = parsed.conversationId || resumeSessionId;
-  const sessionParams = nextSessionId ? { sessionId: nextSessionId, cwd } : null;
+  const numTurns = Math.max(1, Number(parsed.resultJson?.num_turns || 1));
+  const totalInput = Number(parsed.usage?.inputTokens || 0) + Number(parsed.usage?.cachedInputTokens || 0);
+  const estContextTokens = totalInput > 0 ? Math.round(totalInput / numTurns) : Number(prevSession?.lastContextTokens || 0);
+  const nextResumeCount = resumeSessionId && nextSessionId === resumeSessionId
+    ? Number(prevSession?.resumeCount || 0) + 1
+    : 0;
+  const sessionParams = nextSessionId
+    ? {
+        sessionId: nextSessionId,
+        cwd,
+        ...(nextResumeCount > 0 ? { resumeCount: nextResumeCount } : {}),
+        ...(estContextTokens > 0 ? { lastContextTokens: estContextTokens } : {}),
+      }
+    : null;
   const failed = proc.timedOut || (proc.exitCode ?? 0) !== 0 || parsed.status === "ERROR";
   const bootstrapFailed = failed && Number(parsed.resultJson?.num_turns ?? 0) === 0 && !parsed.conversationId;
 

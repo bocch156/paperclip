@@ -1,0 +1,28 @@
+# Paperclip / headless 专用低思考强度与上下文压缩优化层
+# 仅作用于 --profile headless，不影响 web / tui 交互配置。
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+    reasoningEffort: low
+
+- id: compaction-basic
+  name: "@deepseek-ai/dsh-compaction-basic"
+  config:
+    auto: true
+    # deepseek-flash 窗口为 1,048,576 tokens；0.12 ≈ 125k tokens 触发自动压缩，保留最近 24k tokens 原文。
+    thresholdRatio: 0.12
+    retainTokens: 24000
+
+- id: tool-result-pruner
+  name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+  config:
+    thresholdChars: 4096
+    headChars: 2048
+    tailChars: 1024
+
+- id: spill-policy
+  name: "@deepseek-ai/dsh-spill-policy"
+  config:
+    maxInlineTokens: 6000
