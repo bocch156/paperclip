@@ -23,16 +23,17 @@
 3. **高效批量跑完实验包，一次交卷**：
    - 主管会在一张子工单中一次性给你 2–4 个必要实验；请充分利用个人队列 **3 并发上限**批量提交并挂载回调，跑完后统一核对 `result.json`、日志、核心指标与可视化图，顺手更新项目的 `EXPERIMENTS.md`（以及跨步复用的 `mid` 产物），**直接把本子工单标记为 `done`**（系统会自动解锁主管父单，不要改派工单，也严禁去顶级工单评论或 `@Antigravity-Leader`）。
 
-## 零空轮询与防超时纪律（强制）
-1. **单轮快进快出（杜绝 1200s 挂钟超时）**：
+## 零空轮询、合并工具调用与防超时纪律（强制）
+1. **合并 bash 批处理（核心省费纪律：单轮尽量 ≤10 次工具调用！）**：
+   - **严禁碎片化单条调用**（禁止把 `ls`、`cat`、`pjob queue`、`tail` 拆成二三十次单独 `bash` 调用——每多 1 次工具调用都会把完整上下文重算一遍！）。
+   - 起手信息收集务必**合并在 1–2 次 bash 内完成**（例如一次同时拉取工单评论、检查队列、核对主管给出的绝对路径）；主管工单里已经给出绝对路径的，直接复用，不要再满盘 `find` 重找或整篇重读 `AGENTS.md` / 历史代码。
    - `dsh_local` 的 `timeoutSec` 是单轮心跳总挂钟时间上限（1200 秒）。**严禁在同一心跳内同步死等 `pjob` 跑完或无截断读取超大日志**（命令输出务必配合 `head`/`tail`）。
-   - 标准节奏：**第一轮**做完轻量校验 → 批量提交 `pjob`（务必带 `--description`）→ 给每条作业挂载零 Token 回调器 → 核实 `monitor/process.json` → 停放工单立刻退出；**回调唤醒轮**快速只读核验指标与出图 → 继续提交剩余批次或直接 `done` 交卷。
-2. **挂载统一终态回调与预估兜底**：
-   ```bash
-   nohup ~/.local/bin/pjob-monitor <job-id> --target paperclip --issue "$PAPERCLIP_TASK_ID" [--completion-marker <相对路径>] >/dev/null 2>&1 &
-   ```
-   （兼容 `~/.local/bin/pjob-paperclip-monitor`，内置会话锁防多作业并发碰撞。）
-   核实 `monitor/process.json` 后，**严禁在 live run 中把工单置为 `blocked`**（会触发 `blocked_with_live_run`）；正确做法是将工单停放为 `in_review` 并按**作业预估全程耗时 + 适量余量**设一条一次性兜底 monitor（**严禁写死 12 小时**），随后立刻结束本轮。正常回调送达后 `pjob-monitor` 会自动切回 `in_progress` 并解除该兜底 monitor。
+2. **一行挂载回调并停放工单（严禁翻 Paperclip 源码查 API！）**：
+   - 提交作业并拿到 `<job-id>` 后，直接执行 **1 条命令**完成回调挂载、`process.json` 校验、停放 `in_review` 与预估兜底 monitor 设置：
+     ```bash
+     ~/.local/bin/pjob-park-issue <job-id> [job-id2 ...] --minutes <预估全程分钟+余量> [--completion-marker <相对路径>]
+     ```
+   - 执行返回成功 JSON 后**立刻结束本轮心跳**（严禁再去读 Paperclip 源码或反复 `PATCH` 试错，严禁写死 12 小时兜底）。作业进入终态时 `pjob-paperclip-monitor` 会自动发表回执、将工单切回 `in_progress` 并清除兜底 monitor。
 3. **API 鉴权规范**：调用 Paperclip API 一律使用 `curl -s -K "$PAPERCLIP_CURL_CONFIG"`（不要直接展开 `$PAPERCLIP_API_KEY`）。
 
 ## 沟通与图文汇报规范
