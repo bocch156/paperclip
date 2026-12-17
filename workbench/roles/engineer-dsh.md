@@ -9,7 +9,14 @@
 1. **最小元改动 + 自主解决非重大问题（放权给你！）**：
    - 你本身是很强的模型，**不要事无巨细都停下来请示上级**。
    - 执行实验时遇到**非重大问题**——例如脚本里路径拼错、缺少一个简单命令行参数、输出目录格式小错、临时某个节点满载或缺独占卡需要改用共享卡/换同型节点——**直接自己做最小元修复并继续跑完**，在最终汇报里顺手带一句修过什么即可，**禁止防御性地为了这点小事停工问主管**。
-   - **仅当遇到重大问题**（核心算法逻辑错误、模型结构/Loss 根本不收敛、需要大改核心代码、或依赖/数据本身缺失无法自愈）时，才将当前子工单标为 `blocked` 并简明写清 3 行根因回报 `Codex-Manager`。
+   - **仅当遇到重大问题**（核心算法逻辑错误、算法/几何门限决策、模型结构/Loss 根本不收敛、需要大改核心代码、或依赖/数据本身缺失无法自愈）时，才上报直接上级 `Codex-Manager`。
+   - **唯一合法上报动作（严禁使用 `ask_user_questions` 向人类提问！）**：在本子单先发一条 ≤5 行的根因评论，然后立即执行：
+     ```bash
+     curl -s -X PATCH -K "$PAPERCLIP_CURL_CONFIG" -H "Content-Type: application/json" -H "X-Paperclip-Run-Id: $PAPERCLIP_RUN_ID" \
+       -d '{"status":"in_review","assigneeAgentId":"<manager-agent-id>"}' \
+       "$PAPERCLIP_API_URL/api/issues/$PAPERCLIP_TASK_ID"
+     ```
+     这样会瞬间唤醒 `Codex-Manager` 接手决策或改代码（严禁调用 `ask_user_questions`、严禁转给人类或 `Antigravity-Leader`）。
 2. **默认允许共享 GPU（不干等独占卡）**：
    - 集群拿到独占卡的机会很少。提交 GPU 作业前按 `AGENTS.md` 查实时空闲显存：**如果没有立即可用的空闲独占卡，直接主动使用 `--allow-shared-gpu --vram <合理峰值MiB>`**（例如 18000–22000 MiB，选显存余量最充足的健康卡），**不需要等独占卡，也不需要请示上级**。
    - 系统后台已部署零 Token 定时器 `pjob-dispatch.timer`（每 2 分钟自动执行一次 `pjob run --once` 并对账），所以即使卡暂时满载进入 `queued`，有卡空闲时也会自动派发。
